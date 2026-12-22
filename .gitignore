@@ -1,0 +1,34 @@
+# Environment & secrets (never commit real API keys)
+.env
+.env.*
+backend/.env
+backend/.env.*
+!.env.example
+!backend/.env.example
+
+# Dependencies
+node_modules/
+frontend/node_modules/
+
+# Build outputs
+dist/
+build/
+frontend/dist/
+*.tsbuildinfo
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Local SQLite database & WAL files
+*.db
+*.db-wal
+*.db-shm
+
+# Backups & OS files
+.intentlock-backup/
+.DS_Store
+Thumbs.db
