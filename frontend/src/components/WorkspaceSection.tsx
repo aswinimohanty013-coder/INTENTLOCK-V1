@@ -47,6 +47,7 @@ const EXACT_SECURITY_FILENAMES = new Set([
   'swagger.json',
   'swagger.yaml',
   'swagger.yml',
+  'settings.py',
 ]);
 
 const SECURITY_KEYWORDS = [

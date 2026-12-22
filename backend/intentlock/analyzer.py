@@ -47,12 +47,25 @@ def analyze_python_source(
         matched_decorators: list[tuple[str, str]] = []
         for dec in node.decorator_list:
             if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute):
-                method = dec.func.attr.upper()
-                if method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+                attr = dec.func.attr.upper()
+                if attr in ("GET", "POST", "PUT", "PATCH", "DELETE"):
                     route_path = "/"
                     if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
                         route_path = dec.args[0].value
-                    matched_decorators.append((method, route_path))
+                    matched_decorators.append((attr, route_path))
+                elif attr == "ROUTE":
+                    # Flask @app.route("/path", methods=["GET", "POST"]) / @bp.route(...)
+                    route_path = "/"
+                    if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
+                        route_path = dec.args[0].value
+                    flask_methods: list[str] = []
+                    for kw in dec.keywords:
+                        if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple)):
+                            for elt in kw.value.elts:
+                                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                                    flask_methods.append(elt.value.upper())
+                    for m in (flask_methods or ["GET"]):
+                        matched_decorators.append((m, route_path))
 
         if not matched_decorators:
             continue

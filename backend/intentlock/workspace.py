@@ -19,6 +19,14 @@ from .analyzer import analyze_openapi_spec, analyze_python_source
 from .compiler import compile_intent
 from .generators import generate_pytest_suite
 from .models import PolicyDocument, RouteAuditItem, Severity, utc_now_iso
+from .upgraders import (
+    scan_django_issues,
+    scan_express_issues,
+    scan_flask_issues,
+    upgrade_django,
+    upgrade_flask,
+    upgrade_node_express,
+)
 
 MAX_FILES = 60
 MAX_FILE_BYTES = 200_000
@@ -78,6 +86,7 @@ EXACT_SECURITY_FILENAMES = {
     "swagger.json",
     "swagger.yaml",
     "swagger.yml",
+    "settings.py",
 }
 
 SECURITY_KEYWORDS = (
@@ -503,6 +512,16 @@ def _scan_file_issues(
                 if "redact" not in low and "strip" not in low and "forbidden" not in low and "pop(" not in low:
                     issues.append(FileIssue(path, idx, "high", "Sensitive field referenced in handler/config", "Redact password_hash, ssn, card_number, and cvv before sending responses."))
 
+    # 7. Framework-specific scanners (Flask, Django, Node/Express)
+    if lang == "python":
+        for item in scan_flask_issues(path, content):
+            issues.append(FileIssue(**item))
+        for item in scan_django_issues(path, content):
+            issues.append(FileIssue(**item))
+    elif lang in ("javascript", "typescript"):
+        for item in scan_express_issues(path, content):
+            issues.append(FileIssue(**item))
+
     return issues, routes
 
 
@@ -691,6 +710,15 @@ def _upgrade_python(path: str, content: str, routes: list[RouteAuditItem], goal_
         flags=re.MULTILINE,
     )
 
+    # Framework-specific AST-verified upgrades for Flask & Django
+    updated, flask_changes, flask_needs_os = upgrade_flask(updated)
+    changes.extend(flask_changes)
+    needs_os = needs_os or flask_needs_os
+
+    updated, django_changes, django_needs_os = upgrade_django(path, updated)
+    changes.extend(django_changes)
+    needs_os = needs_os or django_needs_os
+
     risky_routes = [r for r in routes if r.risk_level in (Severity.CRITICAL, Severity.HIGH)]
     wants_guard = bool(risky_routes) or any(
         k in goal_lower for k in ("secure", "guard", "auth", "protect", "fix", "upgrade", "limit", "hide", "redact", "rate")
@@ -746,51 +774,7 @@ def _upgrade_python(path: str, content: str, routes: list[RouteAuditItem], goal_
 
 
 def _upgrade_js_ts(content: str) -> tuple[str, list[str], str]:
-    updated = content
-    changes: list[str] = []
-
-    if re.search(r"""origin\s*:\s*["']\*["']""", updated):
-        updated = re.sub(
-            r"""origin\s*:\s*["']\*["']""",
-            'origin: (process.env.ALLOWED_ORIGINS || "http://localhost:3000").split(",")',
-            updated,
-        )
-        changes.append("Replaced wildcard CORS origin with ALLOWED_ORIGINS env list")
-
-    if "rejectUnauthorized: false" in updated:
-        updated = updated.replace("rejectUnauthorized: false", "rejectUnauthorized: true")
-        changes.append("Re-enabled TLS verification (rejectUnauthorized: true)")
-
-    if re.search(r"\bhttpOnly\s*:\s*false\b", updated):
-        updated = re.sub(r"\bhttpOnly\s*:\s*false\b", "httpOnly: true", updated)
-        changes.append("Enabled cookie httpOnly: true")
-
-    if re.search(r"\bsecure\s*:\s*false\b", updated):
-        updated = re.sub(r"\bsecure\s*:\s*false\b", "secure: true", updated)
-        changes.append("Enabled cookie secure: true")
-
-    exp_match = re.search(r"^(?:const|let|var)\s+(\w+)\s*=\s*express\(\)\s*;?\s*$", updated, flags=re.MULTILINE)
-    if exp_match and "x-powered-by" not in updated.lower():
-        app_var = exp_match.group(1)
-        pos = exp_match.end()
-        updated = updated[:pos] + f'\n{app_var}.disable("x-powered-by");' + updated[pos:]
-        changes.append(f"Disabled X-Powered-By header on {app_var}")
-
-    def _envify_js_secret(match: re.Match[str]) -> str:
-        prefix, var, _quote, val = match.group(1), match.group(2), match.group(3), match.group(4)
-        if len(val) < 8 or any(k in val.lower() for k in ("change_me", "your_", "placeholder", "example", "<")):
-            return match.group(0)
-        changes.append(f"Moved hardcoded {var} to process.env.{var}")
-        return f'{prefix}{var} = process.env.{var} || ""'
-
-    updated = re.sub(
-        r"""^(\s*(?:const|let|var)\s+)((?:API_KEY|SECRET_KEY|JWT_SECRET|PRIVATE_KEY|AUTH_TOKEN|ACCESS_TOKEN))\s*=\s*(["'])([^"']+)\3""",
-        _envify_js_secret,
-        updated,
-        flags=re.MULTILINE,
-    )
-
-    return updated, changes, "checked"
+    return upgrade_node_express(content)
 
 
 def _upgrade_json(path: str, content: str) -> tuple[str, list[str], str]:
@@ -1068,11 +1052,11 @@ def _build_verification_proof(
     for f in files:
         lang = f.get("language")
         status = str(f.get("syntax_status") or "").lower()
-        if lang in ("python", "json"):
+        if lang in ("python", "json", "javascript", "typescript"):
             checked += 1
-            if "valid" in status:
+            if "valid" in status or "verified" in status:
                 passed += 1
-            elif "invalid" in status or "failed" in status or "error" in status:
+            elif "invalid" in status or "failed" in status or "error" in status or "rollback" in status or "warning" in status:
                 failed += 1
     digest_input = json.dumps(
         {
